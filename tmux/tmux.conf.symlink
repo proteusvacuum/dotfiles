@@ -6,6 +6,9 @@
 # enable mouse mode
 set -g mouse on
 
+# Copy on mouse selection without scrolling back to the bottom.
+set -g @yank_action 'copy-pipe-no-clear'
+
 #Unbind Ctrl-b because that goes backwards
 #Ctrl-t is currently bound to "swap characters next to cursor"
 set -g prefix C-t
