@@ -6,6 +6,11 @@
 # enable mouse mode
 set -g mouse on
 
+# Copy to the outer terminal's clipboard via OSC 52 (needed inside ghostel,
+# whose terminfo doesn't advertise clipboard support on its own).
+set -s set-clipboard on
+set -as terminal-features ',xterm-ghostty*:clipboard'
+
 # Copy on mouse selection without scrolling back to the bottom.
 set -g @yank_action 'copy-pipe-no-clear'
 

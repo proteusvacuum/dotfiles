@@ -115,6 +115,7 @@ This function should only modify configuration layer settings."
      ;; yasnippet-snippets
      ;; blacken
      (platformio-mode)
+     (ghostel)
      (claude-code-ide :location (recipe :fetcher github :repo "manzaltu/claude-code-ide.el"))
      ;; (shell-maker)
      ;; (acp :location (recipe :fetcher github :repo "xenodium/acp.el"))
@@ -695,10 +696,66 @@ you should place you code here."
 
   ;; (setq frame-title-format "%b")
 
-  ;; claude-code-ide configuration
-  (use-package claude-code-ide
-    :bind ("C-c '" . claude-code-ide-menu)
+  ;; Ghostel terminal emulator (https://dakra.github.io/ghostel/)
+  (use-package ghostel
+    :commands (ghostel ghostel-project)
+    :init
+    ;; Let terminal programs (e.g. tmux copy-mode) set the kill ring
+    ;; and system clipboard via OSC 52.
+    (setq ghostel-enable-osc52 t)
     :config
+    ;; Forward C-SPC to the terminal (tmux begin-selection) instead of
+    ;; setting the Emacs mark; ghostel copy mode is still on C-c C-t.
+    (define-key ghostel-semi-char-mode-map (kbd "C-SPC")
+      (lambda () (interactive) (ghostel-send-key "space" "ctrl"))))
+
+  (defun my/ghostel-pop ()
+    "Toggle a ghostel terminal in a window at the bottom of the frame."
+    (interactive)
+    (let ((window (seq-find (lambda (w)
+                              (with-current-buffer (window-buffer w)
+                                (derived-mode-p 'ghostel-mode)))
+                            (window-list))))
+      (if window
+          (if (window-deletable-p window)
+              (delete-window window)
+            (switch-to-prev-buffer window))
+        (let ((buffer (or (seq-find (lambda (b)
+                                      (with-current-buffer b
+                                        (derived-mode-p 'ghostel-mode)))
+                                    (buffer-list))
+                          (save-window-excursion (ghostel)))))
+          (select-window
+           (display-buffer buffer
+                           '((display-buffer-at-bottom)
+                             (window-height . 0.4))))))))
+
+  ;; Use ghostel as the main terminal: SPC ' pops it instead of vterm
+  (spacemacs/set-leader-keys "'" #'my/ghostel-pop)
+  (spacemacs/set-leader-keys "atsg" #'ghostel)
+
+  ;; claude-code-ide configuration
+  (defun my/claude-code-ide-toggle-mcp-server ()
+    "Toggle the claude-code-ide IDE server for the current project.
+Writes a lockfile so external `claude' sessions can connect via /ide."
+    (interactive)
+    (let ((project-dir (expand-file-name
+                        (or (when-let ((proj (project-current)))
+                              (project-root proj))
+                            default-directory))))
+      (if (gethash project-dir claude-code-ide-mcp--sessions)
+          (progn
+            (claude-code-ide-mcp-stop-session project-dir)
+            (message "IDE server for %s stopped" project-dir))
+        (let ((port (claude-code-ide-mcp-start project-dir)))
+          (message "IDE server for %s on port %d — use /ide in claude to connect"
+                   project-dir port)))))
+
+  (use-package claude-code-ide
+    :bind (("C-c '" . claude-code-ide-menu)
+           ("C-c \"" . my/claude-code-ide-toggle-mcp-server))
+    :config
+    (setq claude-code-ide-terminal-backend 'ghostel)
     (claude-code-ide-emacs-tools-setup))
 
 
@@ -769,8 +826,8 @@ This function is called at the very end of Spacemacs initialization."
                  evil-surround evil-textobj-line evil-tutor evil-unimpaired
                  evil-visual-mark-mode evil-visualstar expand-region eyebrowse
                  fancy-battery flx-ido flycheck-elsa flycheck-package
-                 flycheck-pos-tip font-lock+ fuzzy geben gemini-mode gh-md gist
-                 git-link git-messenger git-timemachine gitattributes-mode
+                 flycheck-pos-tip font-lock+ fuzzy geben gemini-mode gh-md ghostel
+                 gist git-link git-messenger git-timemachine gitattributes-mode
                  gitconfig-mode github-clone github-search gitignore-templates
                  gnuplot golden-ratio google-translate grip-mode grizzl
                  groovy-imports groovy-mode helm-ag helm-c-yasnippet helm-cider
