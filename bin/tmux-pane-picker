@@ -1,0 +1,13 @@
+#!/bin/sh
+# Fuzzy pane picker: every pane listed by window and title, type to filter,
+# live preview of the selected pane's content, Enter to jump to it.
+# Bound to prefix-W in tmux.conf (runs inside display-popup).
+sel=$(tmux list-panes -a -F '#{pane_id}	#{session_name}:#{window_index}.#{pane_index}#{?window_bell_flag,!, }	#{window_name}	#{pane_title}' \
+  | fzf --delimiter='\t' --with-nth=2,3,4 \
+        --preview 'tmux capture-pane -ep -t {1}' \
+        --preview-window=down,65% \
+  | cut -f1)
+[ -n "$sel" ] || exit 0
+tmux select-pane -t "$sel"
+tmux select-window -t "$sel"
+tmux switch-client -t "$sel"

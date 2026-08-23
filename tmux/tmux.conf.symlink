@@ -24,6 +24,12 @@ bind-key C-t send-prefix
 # setw -g monitor-activity on
 # set -g visual-activity on
 
+# Flag windows whose panes ring the bell (e.g. Claude Code finishing a task):
+# a `!` shows next to the window name until you visit it.
+set -g bell-action any
+set -g visual-bell off
+setw -g monitor-bell on
+
 # start windows from 1
 set -g base-index 1
 
@@ -31,6 +37,10 @@ set -g base-index 1
 setw -g automatic-rename on
 
 bind r source-file ~/.tmux.conf \; display "Reloaded!"
+
+# Fuzzy pane picker (prefix-W): all panes listed by title with a live
+# content preview; type to filter, Enter to jump.
+bind W display-popup -E -w 85% -h 75% ~/.dotfiles/bin/tmux-pane-picker
 
 # List of plugins
 set -g @plugin 'tmux-plugins/tpm'
