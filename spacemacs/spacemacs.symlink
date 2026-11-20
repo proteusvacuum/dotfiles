@@ -117,9 +117,10 @@ This function should only modify configuration layer settings."
      (platformio-mode)
      (ghostel)
      (claude-code-ide :location (recipe :fetcher github :repo "manzaltu/claude-code-ide.el"))
+     org-remark
+     agent-shell
      ;; (shell-maker)
      ;; (acp :location (recipe :fetcher github :repo "xenodium/acp.el"))
-     ;; (agent-shell :location (recipe :fetcher github :repo "xenodium/agent-shell"))
      )
    ;; A list of packages and/or extensions that will not be install and loaded.
    dotspacemacs-excluded-packages '()
@@ -674,10 +675,53 @@ you should place you code here."
   (setq lsp-pyright-langserver-command "basedpyright")
 
   (setq magit-list-refs-sortby "-committerdate")
+  (require 'magit)
+  (magit-add-section-hook 'magit-status-sections-hook
+                          'magit-insert-worktrees
+                          'magit-insert-status-headers
+                          nil)
+
   ;; (require 'dap-python)
 
   ;; (require 'acp)
   ;; (require 'agent-shell)
+
+  (setq agent-shell-preferred-agent-config 'claude-code
+        agent-shell-session-restore-verbosity 'full
+        agent-shell-display-action
+        '((display-buffer-in-side-window)
+          (side . right)
+          (slot . 0)
+          (window-width . 0.4)))
+
+  ;; Keep agent-shell data (transcripts, screenshots, worktrees, review
+  ;; notes) out of repos: everything lives under
+  ;; ~/.agent-shell/<flattened-project-path>/.
+  (defun my/agent-shell-flatten-path (path)
+    (string-replace "/" "-" (directory-file-name (expand-file-name path))))
+
+  (defun my/agent-shell-dot-subdir-in-home (subdir)
+    (expand-file-name
+     (file-name-concat "~/.agent-shell"
+                       (my/agent-shell-flatten-path (agent-shell-cwd))
+                       subdir)))
+  (setq agent-shell-dot-subdir-function #'my/agent-shell-dot-subdir-in-home)
+
+  (defun my/agent-shell-org-remark-notes-file ()
+    "Review notes live beside the agent-shell transcripts in ~/.agent-shell/."
+    (when-let ((root (agent-shell-org-remark--project-root)))
+      (expand-file-name
+       (file-name-concat "~/.agent-shell"
+                         (my/agent-shell-flatten-path root)
+                         "org-remark.org"))))
+
+  ;; Repository-local review threads backed by agent-shell.
+  (use-package agent-shell-org-remark
+    :load-path "/Users/frener/dev/agent-shell-org-remark"
+    :demand t
+    :config
+    (setq agent-shell-org-remark-notes-file #'my/agent-shell-org-remark-notes-file)
+    (agent-shell-org-remark-global-mode 1))
 
 
   ;; (defun nxml-pretty-format ()
@@ -707,7 +751,7 @@ you should place you code here."
     ;; Forward C-SPC to the terminal (tmux begin-selection) instead of
     ;; setting the Emacs mark; ghostel copy mode is still on C-c C-t.
     (define-key ghostel-semi-char-mode-map (kbd "C-SPC")
-      (lambda () (interactive) (ghostel-send-key "space" "ctrl"))))
+                (lambda () (interactive) (ghostel-send-key "space" "ctrl"))))
 
   (defun my/ghostel-pop ()
     "Toggle a ghostel terminal in a window at the bottom of the frame."
@@ -843,22 +887,22 @@ This function is called at the very end of Spacemacs initialization."
                  meghanada memoize minitest mmm-mode multi-line multi-term mvn
                  mwim nameless nginx-mode nodejs-repl nose nov npm-mode nyan-mode
                  open-junk-file org-cliplink org-contrib org-download org-journal
-                 org-mime org-pomodoro org-present org-projectile org-rich-yank
-                 org-superstar orgit-forge overseer paradox password-generator
-                 php-auto-yasnippets php-extras phpcbf phpunit pip-requirements
-                 pipenv pippel pkgbuild-mode poetry pony-mode popwin prettier-js
-                 pug-mode py-isort pyenv-mode pytest qml-mode queue quickrun
-                 rainbow-delimiters rainbow-identifiers rainbow-mode rake ranger
-                 rbenv reformatter restart-emacs rjsx-mode robe rspec-mode rubocop
-                 rubocopfmt ruby-hash-syntax ruby-refactor ruby-test-mode
-                 ruby-tools ruff-format rvm sass-mode scad-mode scss-mode
-                 seeing-is-believing shell-maker shell-pop slim-mode smeargle
-                 solarized-theme spaceline-all-the-icons sphinx-doc sql-indent
-                 stan-mode string-edit string-inflection symbol-overlay symon
-                 tagedit terminal-here tern thrift tide toc-org toml-mode
-                 treemacs-icons-dired treemacs-magit treemacs-persp
-                 treemacs-projectile typescript-mode undo-tree unfill
-                 unicode-fonts use-package uuidgen vala-mode vala-snippets
+                 org-mime org-pomodoro org-present org-projectile org-remark
+                 org-rich-yank org-superstar orgit-forge overseer paradox
+                 password-generator php-auto-yasnippets php-extras phpcbf phpunit
+                 pip-requirements pipenv pippel pkgbuild-mode poetry pony-mode
+                 popwin prettier-js pug-mode py-isort pyenv-mode pytest qml-mode
+                 queue quickrun rainbow-delimiters rainbow-identifiers
+                 rainbow-mode rake ranger rbenv reformatter restart-emacs
+                 rjsx-mode robe rspec-mode rubocop rubocopfmt ruby-hash-syntax
+                 ruby-refactor ruby-test-mode ruby-tools ruff-format rvm sass-mode
+                 scad-mode scss-mode seeing-is-believing shell-maker shell-pop
+                 slim-mode smeargle solarized-theme spaceline-all-the-icons
+                 sphinx-doc sql-indent stan-mode string-edit string-inflection
+                 symbol-overlay symon tagedit terminal-here tern thrift tide
+                 toc-org toml-mode treemacs-icons-dired treemacs-magit
+                 treemacs-persp treemacs-projectile typescript-mode undo-tree
+                 unfill unicode-fonts use-package uuidgen vala-mode vala-snippets
                  vi-tilde-fringe vmd-mode volatile-highlights vterm web-beautify
                  web-mode which-key winum wolfram-mode writeroom-mode ws-butler
                  xkcd xquery-mode xterm-color yaml-mode yapfify yasnippet-snippets))
@@ -875,7 +919,7 @@ This function is called at the very end of Spacemacs initialization."
        (javascript-backend . tide) (javascript-backend . tern)
        (javascript-backend . lsp)))
    '(warning-suppress-types '((comp)))
-   '(web-mode-code-indent-offset 2 t)
+   '(web-mode-code-indent-offset 2)
    '(web-mode-enable-auto-indentation nil))
   (custom-set-faces
    ;; custom-set-faces was added by Custom.
