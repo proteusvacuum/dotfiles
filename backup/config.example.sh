@@ -1,0 +1,36 @@
+# shellcheck shell=bash disable=SC2034
+# Config for bin/backup. Copy to ~/.config/backup/config.sh and edit.
+# Sourced by bash: arrays and $HOME work, quote paths with spaces.
+
+# AWS credentials come from the usual places (~/.aws/credentials, AWS_PROFILE,
+# AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY).
+export AWS_PROFILE=personal
+
+# The repository password encrypts everything. Lose it and the backups are
+# unreadable, so keep it in a password manager, not only on this machine.
+export RESTIC_PASSWORD_COMMAND="op read op://Personal/restic-backup/password"
+
+# Each set's repository is $REPO_BASE/<set> unless <set>_repo is given.
+REPO_BASE="s3:s3.amazonaws.com/my-backups-bucket"
+# photos_repo="s3:s3.amazonaws.com/my-photos-bucket/restic"
+
+SETS=(documents dev photos)
+
+# STORAGE_CLASS=DEEP_ARCHIVE    # or GLACIER (faster, pricier thaw)
+# RETENTION=(--keep-last 4 --keep-yearly 20)
+# RESTORE_TIER=Standard         # Standard (≤12h), Bulk (≤48h, cheapest), Expedited
+
+documents_paths=("$HOME/Documents")
+documents_excludes=()
+
+# Excludes are restic patterns. A bare name (node_modules) skips it at any
+# depth; an absolute path skips exactly that folder. Folders holding a
+# .nobackup file, or a CACHEDIR.TAG (e.g. Cargo's target/), are skipped too.
+dev_paths=("$HOME/dev")
+dev_excludes=(
+  "$HOME/dev/overstory"
+  node_modules .venv venv __pycache__ .mypy_cache .pytest_cache .ruff_cache .tox .next .terraform
+)
+
+photos_paths=("$HOME/Pictures/Photos Library.photoslibrary")
+photos_excludes=()

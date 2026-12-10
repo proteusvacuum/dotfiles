@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+#
+# backup
+#
+# Versioned, deduplicated backups of local folders to S3, built on restic.
+# Each set (documents, dev, photos, ...) is its own restic repository. File
+# data goes to Glacier Deep Archive; restic's metadata stays in Standard, so
+# listing, pruning and checking never need a thaw. Only `restore` touches
+# Glacier.
+#
+#   backup init [set...]                      create the repositories
+#   backup run [set...]                       snapshot, apply retention, check
+#   backup snapshots [set...]                 list snapshots
+#   backup restore <set> <snapshot> <target> [restic restore args...]
+#   backup <set> <restic args...>             any restic command on one set
+#
+# With no sets given, every set in SETS is used.
+#
+# Config: $BACKUP_CONFIG, else ~/.config/backup/config.sh. Start from
+# ~/.dotfiles/backup/config.example.sh.
+
+set -eo pipefail
+
+config=${BACKUP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/backup/config.sh}
+if [[ ! -f $config ]]; then
+  echo "backup: no config at $config" >&2
+  echo "        cp ~/.dotfiles/backup/config.example.sh $config" >&2
+  exit 1
+fi
+
+STORAGE_CLASS=DEEP_ARCHIVE
+RETENTION=(--keep-last 4 --keep-yearly 20)
+COMMON_EXCLUDES=(.DS_Store .Trash .Spotlight-V100 .fseventsd)
+# shellcheck source=/dev/null
+source "$config"
+
+if ! command -v restic >/dev/null; then
+  echo "backup: restic is not installed (brew install restic)" >&2
+  exit 1
+fi
+
+die() { echo "backup: $*" >&2; exit 1; }
+
+is_set() {
+  local s
+  for s in "${SETS[@]}"; do [[ $s == "$1" ]] && return 0; done
+  return 1
+}
+
+repo_for() {
+  local override="${1}_repo"
+  echo "${!override:-$REPO_BASE/$1}"
+}
+
+# Runs restic against one set's repository.
+r() {
+  local set=$1; shift
+  local repo opts=()
+  repo=$(repo_for "$set")
+  # Storage class applies to data packs only; restic keeps metadata in Standard.
+  [[ $repo == s3:* ]] && opts=(-o "s3.storage-class=$STORAGE_CLASS")
+  RESTIC_REPOSITORY=$repo restic "${opts[@]}" "$@"
+}
+
+# Sets $selected to the given sets, or all of SETS.
+select_sets() {
+  local s
+  if [[ $# -eq 0 ]]; then
+    selected=("${SETS[@]}")
+  else
+    for s in "$@"; do is_set "$s" || die "unknown set '$s' (have: ${SETS[*]})"; done
+    selected=("$@")
+  fi
+}
+
+cmd_init() {
+  local set
+  select_sets "$@"
+  for set in "${selected[@]}"; do
+    echo "==> init $set ($(repo_for "$set"))"
+    r "$set" init
+  done
+}
+
+backup_set() {
+  local set=$1 p ref paths=() excludes=() args=()
+
+  ref="${set}_paths[@]"
+  paths=("${!ref}")
+  [[ ${#paths[@]} -gt 0 ]] || { echo "backup: $set has no paths" >&2; return 1; }
+  for p in "${paths[@]}"; do
+    [[ -e $p ]] || { echo "backup: $set: missing $p (drive not mounted?)" >&2; return 1; }
+  done
+
+  ref="${set}_excludes[@]"
+  excludes=("${COMMON_EXCLUDES[@]}" "${!ref}")
+  for p in "${excludes[@]}"; do args+=(--exclude "$p"); done
+
+  echo "==> backup $set"
+  r "$set" backup --tag "$set" --exclude-caches --exclude-if-present .nobackup "${args[@]}" "${paths[@]}"
+
+  echo "==> retention $set"
+  # Never repack: that would download (thaw) partly-used data packs from Glacier.
+  # Fully-unused packs are still deleted.
+  r "$set" forget --group-by host "${RETENTION[@]}" --prune --max-unused unlimited
+
+  echo "==> check $set"
+  r "$set" check
+}
+
+cmd_run() {
+  local set failed=()
+  select_sets "$@"
+  for set in "${selected[@]}"; do
+    backup_set "$set" || failed+=("$set")
+  done
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    die "failed: ${failed[*]}"
+  fi
+  echo "==> all sets backed up"
+}
+
+cmd_snapshots() {
+  local set
+  select_sets "$@"
+  for set in "${selected[@]}"; do
+    echo "==> $set"
+    r "$set" snapshots --compact
+  done
+}
+
+cmd_restore() {
+  [[ $# -ge 3 ]] || die "usage: backup restore <set> <snapshot> <target> [restic restore args...]"
+  local set=$1 snapshot=$2 target=$3; shift 3
+  is_set "$set" || die "unknown set '$set'"
+  cat >&2 <<EOF
+Restoring from Glacier Deep Archive: restic requests a thaw of every needed
+data pack and waits for it (Standard tier: up to 12h, Bulk: up to 48h).
+Retrieval is billed per GB. Narrow it with --include to restore less.
+EOF
+  RESTIC_FEATURES=s3-restore r "$set" restore "$snapshot" --target "$target" \
+    -o s3.enable-restore=true \
+    -o "s3.restore-tier=${RESTORE_TIER:-Standard}" \
+    -o s3.restore-days=7 \
+    -o s3.restore-timeout=72h \
+    "$@"
+}
+
+[[ $# -gt 0 ]] || { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+
+case $1 in
+  init)      shift; cmd_init "$@" ;;
+  run)       shift; cmd_run "$@" ;;
+  snapshots) shift; cmd_snapshots "$@" ;;
+  restore)   shift; cmd_restore "$@" ;;
+  -h|--help|help) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)
+    is_set "$1" || die "unknown command or set '$1'"
+    r "$@"
+    ;;
+esac
