@@ -3,7 +3,7 @@
 # backup
 #
 # Versioned, deduplicated backups of local folders to S3, built on restic.
-# Each set (documents, dev, photos, ...) is its own restic repository. File
+# Each set (documents, notes, dev, ...) is its own restic repository. File
 # data goes to Glacier Deep Archive; restic's metadata stays in Standard, so
 # listing, pruning and checking never need a thaw. Only `restore` touches
 # Glacier.
