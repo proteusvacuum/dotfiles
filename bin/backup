@@ -8,18 +8,23 @@
 # listing, pruning and checking never need a thaw. Only `restore` touches
 # Glacier.
 #
-#   backup init [set...]                      create the repositories
-#   backup run [set...]                       snapshot, apply retention, check
-#   backup snapshots [set...]                 list snapshots
-#   backup restore <set> <snapshot> <target> [restic restore args...]
-#   backup <set> <restic args...>             any restic command on one set
+#   backup [-d dest] init [set...]            create the repositories
+#   backup [-d dest] run [set...]             snapshot, apply retention, check
+#   backup [-d dest] snapshots [set...]       list snapshots
+#   backup [-d dest] restore <set> <snapshot> <target> [restic restore args...]
+#   backup [-d dest] <set> <restic args...>   any restic command on one set
 #
-# With no sets given, every set in SETS is used.
+# With no sets given, every set in SETS is used. With -d, repositories go
+# under ${dest}_repo_base from the config instead of REPO_BASE, e.g.
+# `backup -d usb run` with usb_repo_base=/Volumes/BACKUP/restic. Each
+# destination is an independent copy, backed up straight from the source.
 #
 # Config: $BACKUP_CONFIG, else ~/.config/backup/config.sh. Start from
 # ~/.dotfiles/backup/config.example.sh.
 
 set -eo pipefail
+
+usage() { awk 'NR > 2 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; }
 
 config=${BACKUP_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/backup/config.sh}
 if [[ ! -f $config ]]; then
@@ -34,12 +39,26 @@ COMMON_EXCLUDES=(.DS_Store .Trash .Spotlight-V100 .fseventsd)
 # shellcheck source=/dev/null
 source "$config"
 
+die() { echo "backup: $*" >&2; exit 1; }
+
+dest=
+if [[ $1 == -d || $1 == --dest ]]; then
+  [[ -n $2 ]] || die "-d needs a destination name"
+  dest=$2; shift 2
+  ref="${dest}_repo_base"
+  [[ -n ${!ref} ]] || die "no ${dest}_repo_base in $config"
+  REPO_BASE=${!ref}
+fi
+
+# A local destination lives on a drive that may be unplugged.
+if [[ $REPO_BASE != *:* && ! -d $(dirname "$REPO_BASE") ]]; then
+  die "$(dirname "$REPO_BASE") is not there (drive not mounted?)"
+fi
+
 if ! command -v restic >/dev/null; then
   echo "backup: restic is not installed (brew install restic)" >&2
   exit 1
 fi
-
-die() { echo "backup: $*" >&2; exit 1; }
 
 is_set() {
   local s
@@ -49,7 +68,15 @@ is_set() {
 
 repo_for() {
   local override="${1}_repo"
-  echo "${!override:-$REPO_BASE/$1}"
+  if [[ -z $dest && -n ${!override} ]]; then
+    echo "${!override}"
+  else
+    echo "$REPO_BASE/$1"
+  fi
+}
+
+is_cold() {
+  [[ $(repo_for "$1") == s3:* && ( $STORAGE_CLASS == DEEP_ARCHIVE || $STORAGE_CLASS == GLACIER ) ]]
 }
 
 # Runs restic against one set's repository.
@@ -100,9 +127,11 @@ backup_set() {
   r "$set" backup --tag "$set" --exclude-caches --exclude-if-present .nobackup "${args[@]}" "${paths[@]}"
 
   echo "==> retention $set"
-  # Never repack: that would download (thaw) partly-used data packs from Glacier.
+  local prune=(--prune)
+  # Never repack in Glacier: that would thaw partly-used data packs.
   # Fully-unused packs are still deleted.
-  r "$set" forget --group-by host "${RETENTION[@]}" --prune --max-unused unlimited
+  is_cold "$set" && prune+=(--max-unused unlimited)
+  r "$set" forget --group-by host "${RETENTION[@]}" "${prune[@]}"
 
   echo "==> check $set"
   r "$set" check
@@ -133,6 +162,10 @@ cmd_restore() {
   [[ $# -ge 3 ]] || die "usage: backup restore <set> <snapshot> <target> [restic restore args...]"
   local set=$1 snapshot=$2 target=$3; shift 3
   is_set "$set" || die "unknown set '$set'"
+  if ! is_cold "$set"; then
+    r "$set" restore "$snapshot" --target "$target" "$@"
+    return
+  fi
   cat >&2 <<EOF
 Restoring from Glacier Deep Archive: restic requests a thaw of every needed
 data pack and waits for it (Standard tier: up to 12h, Bulk: up to 48h).
@@ -146,14 +179,14 @@ EOF
     "$@"
 }
 
-[[ $# -gt 0 ]] || { sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[[ $# -gt 0 ]] || { usage; exit 1; }
 
 case $1 in
   init)      shift; cmd_init "$@" ;;
   run)       shift; cmd_run "$@" ;;
   snapshots) shift; cmd_snapshots "$@" ;;
   restore)   shift; cmd_restore "$@" ;;
-  -h|--help|help) sed -n '3,21p' "$0" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) usage ;;
   *)
     is_set "$1" || die "unknown command or set '$1'"
     r "$@"

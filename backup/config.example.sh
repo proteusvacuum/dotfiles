@@ -25,6 +25,10 @@ export RESTIC_PASSWORD
 REPO_BASE="s3:s3.ca-central-1.amazonaws.com/my-backups-bucket/restic"
 # notes_repo="s3:s3.ca-central-1.amazonaws.com/my-notes-bucket/restic"
 
+# Extra destinations, used with `backup -d <name> ...`. Format the stick as
+# APFS; restic encrypts the repositories, so the drive needn't be.
+usb_repo_base="/Volumes/BACKUP/restic"
+
 SETS=(documents journal notes dev)
 
 # STORAGE_CLASS=DEEP_ARCHIVE    # or GLACIER (faster, pricier thaw)
