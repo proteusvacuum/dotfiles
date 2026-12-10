@@ -8,7 +8,10 @@ export AWS_PROFILE=personal
 
 # The repository password encrypts everything. Lose it and the backups are
 # unreadable, so keep it in a password manager, not only on this machine.
-export RESTIC_PASSWORD_COMMAND="op read op://Personal/restic-backup/password"
+# Fetched once per run; prompts for the master password if the vault is locked.
+export BW_SESSION="${BW_SESSION:-$(bw unlock --raw)}"
+RESTIC_PASSWORD="$(bw get password restic-backup)" || exit 1
+export RESTIC_PASSWORD
 
 # Each set's repository is $REPO_BASE/<set> unless <set>_repo is given.
 REPO_BASE="s3:s3.amazonaws.com/my-backups-bucket"
