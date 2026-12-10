@@ -5,16 +5,19 @@
 # Secrets come from Bitwarden, fetched once per run; this prompts for the
 # master password if the vault is locked.
 export BW_SESSION="${BW_SESSION:-$(bw unlock --raw)}"
+bw_get() {
+  bw get "$1" "$2" || { echo "backup: no $1 for Bitwarden item '$2' (new item? run: bw sync)" >&2; exit 1; }
+}
 
 # An IAM access key limited to the backup bucket, stored as a Bitwarden login
 # (key ID as username, secret as password).
-AWS_ACCESS_KEY_ID="$(bw get username aws-backup)" || exit 1
-AWS_SECRET_ACCESS_KEY="$(bw get password aws-backup)" || exit 1
+AWS_ACCESS_KEY_ID="$(bw_get username aws-backup)"
+AWS_SECRET_ACCESS_KEY="$(bw_get password aws-backup)"
 export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 
 # The repository password encrypts everything. Lose it and the backups are
 # unreadable, so keep a copy somewhere other than this machine.
-RESTIC_PASSWORD="$(bw get password restic-backup)" || exit 1
+RESTIC_PASSWORD="$(bw_get password restic-backup)"
 export RESTIC_PASSWORD
 
 # Each set's repository is $REPO_BASE/<set> unless <set>_repo is given.
