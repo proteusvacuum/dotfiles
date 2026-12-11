@@ -1,0 +1,61 @@
+# Config for bin/backup. Copy to ~/.config/backup/config.toml and edit.
+# Paths may start with ~.
+
+# Repositories go under <repo_base>/<set>. Use the bucket's regional endpoint.
+repo_base = "s3:s3.ca-central-1.amazonaws.com/my-backups-bucket/restic"
+
+# Defaults, uncomment to change:
+# storage_class = "DEEP_ARCHIVE"   # or GLACIER (faster, pricier thaw)
+# restore_tier = "Standard"        # Standard (≤12h), Bulk (≤48h, cheapest), Expedited
+# retention = { keep-last = 4, keep-yearly = 20 }
+
+# Excludes are restic patterns. A bare name (node_modules) skips it at any
+# depth; an absolute path skips exactly that folder. Folders holding a
+# .nobackup file, or a CACHEDIR.TAG (e.g. Cargo's target/), are skipped too.
+# These apply to every set:
+exclude = [
+  ".DS_Store", ".Trash", ".Spotlight-V100", ".fseventsd",
+  # ownCloud's sync state, rebuilt on the next sync.
+  "._sync_*", ".csync_journal*", ".owncloudsync*",
+]
+
+# Extra destinations, used with `backup -d <name> ...`. Each is an independent
+# copy backed up straight from the source. Format a USB stick as APFS; restic
+# encrypts the repositories, so the drive needn't be.
+[destinations]
+usb = "/Volumes/BACKUP/restic"
+
+# Environment variables set from a command's output, run once per invocation
+# in this order. A variable already set in the environment is left alone, so
+# `export BW_SESSION="$(bw unlock --raw)"` beforehand skips the unlock prompt.
+[env_commands]
+BW_SESSION = "bw unlock --raw"
+# An IAM access key limited to the backup bucket, stored as a Bitwarden login
+# (key ID as username, secret as password).
+AWS_ACCESS_KEY_ID = "bw get username aws-backup"
+AWS_SECRET_ACCESS_KEY = "bw get password aws-backup"
+# The repository password encrypts everything. Lose it and the backups are
+# unreadable, so keep a copy somewhere other than this machine.
+RESTIC_PASSWORD = "bw get password restic-backup"
+
+[sets.documents]
+paths = ["~/Documents"]
+# journal and notes are their own sets.
+exclude = ["~/Documents/journal", "~/Documents/notes"]
+
+[sets.journal]
+paths = ["~/Documents/journal"]
+
+[sets.notes]
+paths = ["~/notes", "~/Documents/notes"]
+exclude = [".obsidian/workspace.json", ".obsidian/workspace-mobile.json"]
+# A set can live somewhere other than <repo_base>/<set> on the default destination:
+# repo = "s3:s3.ca-central-1.amazonaws.com/my-notes-bucket/restic"
+
+[sets.dev]
+paths = ["~/dev"]
+exclude = [
+  "~/dev/overstory",
+  "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache",
+  ".pytest_cache", ".ruff_cache", ".tox", ".next", ".terraform",
+]
