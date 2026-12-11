@@ -150,6 +150,13 @@ install_xdg () {
       done
 }
 
+install_claude () {
+  info 'installing claude config'
+  mkdir -p "$HOME/.claude"
+  local overwrite_all=false backup_all=false skip_all=false
+  link_file "$DOTFILES_ROOT/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+}
+
 install_tpm () {
   if [ ! -d "$HOME/.tmux/plugins/tpm" ]
   then
@@ -187,6 +194,7 @@ install_systemd () {
 setup_gitconfig
 install_dotfiles
 install_xdg
+install_claude
 install_spacemacs
 install_tpm
 install_systemd
