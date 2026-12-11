@@ -82,6 +82,3 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 # lmstudio
 export PATH="$PATH:$HOME/.lmstudio/bin"
 
-# Pi
-export PATH="/opt/homebrew/Cellar/node/26.3.0/bin:$PATH"
-
