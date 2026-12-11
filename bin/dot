@@ -1,0 +1,26 @@
+#!/bin/sh
+#
+# dot
+#
+# `dot` installs the Brewfile and applies the macOS defaults. Run it on a new
+# machine, and again whenever either changes.
+
+set -e
+
+export ZSH=$HOME/.dotfiles
+
+if [ "$(uname -s)" != "Darwin" ]
+then
+  echo "dot only supports macOS" >&2
+  exit 1
+fi
+
+if ! command -v brew >/dev/null
+then
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  eval "$(/opt/homebrew/bin/brew shellenv)"
+fi
+
+brew bundle --file="$ZSH/Brewfile"
+
+"$ZSH/macos/set-defaults.sh"

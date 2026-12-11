@@ -10,10 +10,20 @@ cd ~/.dotfiles
 script/bootstrap
 ```
 
-## homebrew packages on macos
+## macos
+
+`script/bootstrap` finishes by running `bin/dot`, which installs Homebrew, everything in the `Brewfile`, and the settings in `macos/set-defaults.sh`. Log out and back in afterwards.
+
+Regenerate the `Brewfile` from the current machine with:
 
 ```sh
-brew install cmake fzf gnu-tar htop libvterm ripgrep tmux
-
-brew install --cask bitwarden claude-code emacs-app firefox firefox@developer-edition font-fira-code-nerd-font font-ibm-plex-mono font-maple-mono-nf ghostty
+brew bundle dump --force --file=~/.dotfiles/Brewfile
 ```
+
+Not automated:
+
+- Sign in to iCloud, Bitwarden, Tailscale, Slack, etc.
+- Copy `~/.ssh` and `~/Library/LaunchAgents/com.emacs.daemon.plist` from the old machine.
+- Set Firefox Developer Edition as the default browser.
+- Grant Ghostty its Accessibility permission on first launch.
+- `gh auth login`, `gh extension install github/gh-stack`.
