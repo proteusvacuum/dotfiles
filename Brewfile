@@ -1,6 +1,8 @@
 tap "d12frosted/emacs-plus"
 tap "hashicorp/tap"
 tap "railwaycat/emacsmacport"
+# Secure and free password manager for all of your devices
+brew "bitwarden-cli"
 # Cross-platform make
 brew "cmake"
 # Play, record, convert, and stream select audio and video codecs
@@ -37,6 +39,8 @@ brew "presenterm"
 brew "pygments"
 # Static type checker for Python
 brew "pyright"
+# Fast, efficient and secure backup program
+brew "restic"
 # Search tool like grep and The Silver Searcher
 brew "ripgrep"
 # SQL formatter with width-aware output

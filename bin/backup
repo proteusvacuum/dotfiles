@@ -1,0 +1,370 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Versioned, deduplicated backups of local folders, built on restic.
+
+Each set (documents, notes, dev, ...) is its own restic repository under a
+destination: S3 by default, or another one such as a USB stick with -d. On S3
+the file data goes to Glacier Deep Archive while restic's metadata stays in
+Standard, so listing, pruning and checking never need a thaw; only `restore`
+touches Glacier.
+
+Config: $BACKUP_CONFIG, else ~/.config/backup/config.toml. Start from
+~/.dotfiles/backup/config.example.toml.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ARCHIVE_CLASSES = {"GLACIER", "DEEP_ARCHIVE"}
+COMMANDS = {"init", "run", "snapshots", "restore"}
+# restic exits with 3 when the snapshot was saved but some files were unreadable.
+RESTIC_INCOMPLETE = 3
+
+
+class BackupError(Exception):
+    pass
+
+
+def config_path() -> Path:
+    if path := os.environ.get("BACKUP_CONFIG"):
+        return Path(path)
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return config_home / "backup" / "config.toml"
+
+
+def expand(path: str) -> str:
+    return os.path.expanduser(path)
+
+
+@dataclass(frozen=True)
+class BackupSet:
+    name: str
+    paths: list[str]
+    exclude: list[str]
+    repo: str | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    repo_base: str
+    sets: dict[str, BackupSet]
+    destinations: dict[str, str] = field(default_factory=dict)
+    storage_class: str = "DEEP_ARCHIVE"
+    restore_tier: str = "Standard"
+    retention: dict[str, int] = field(
+        default_factory=lambda: {"keep-last": 4, "keep-yearly": 20}
+    )
+    exclude: list[str] = field(default_factory=list)
+    env_commands: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: Path) -> Config:
+        if not path.is_file():
+            raise BackupError(
+                f"no config at {path}\n"
+                f"        cp ~/.dotfiles/backup/config.example.toml {path}"
+            )
+        data = tomllib.loads(path.read_text())
+        sets = {}
+        for name, s in data.pop("sets", {}).items():
+            if name in COMMANDS:
+                raise BackupError(f"set name '{name}' clashes with a command")
+            if not s.get("paths"):
+                raise BackupError(f"set '{name}' has no paths")
+            sets[name] = BackupSet(
+                name=name,
+                paths=[expand(p) for p in s["paths"]],
+                exclude=[expand(e) for e in s.get("exclude", [])],
+                repo=s.get("repo"),
+            )
+        if not sets:
+            raise BackupError(f"no [sets.<name>] in {path}")
+        try:
+            data["exclude"] = [expand(e) for e in data.get("exclude", [])]
+            data["destinations"] = {
+                k: expand(v) for k, v in data.get("destinations", {}).items()
+            }
+            return cls(sets=sets, **data)
+        except TypeError as e:
+            raise BackupError(f"{path}: {e}") from e
+
+
+@dataclass(frozen=True)
+class Destination:
+    name: str | None
+    base: str
+    storage_class: str
+
+    @classmethod
+    def choose(cls, config: Config, name: str | None) -> Destination:
+        if name is None:
+            return cls(None, config.repo_base, config.storage_class)
+        if name not in config.destinations:
+            have = ", ".join(config.destinations) or "none"
+            raise BackupError(f"no destination '{name}' in config (have: {have})")
+        return cls(name, config.destinations[name], config.storage_class)
+
+    def repo(self, s: BackupSet) -> str:
+        if self.name is None and s.repo:
+            return s.repo
+        return f"{self.base}/{s.name}"
+
+    def is_s3(self, s: BackupSet) -> bool:
+        return self.repo(s).startswith("s3:")
+
+    def is_cold(self, s: BackupSet) -> bool:
+        return self.is_s3(s) and self.storage_class in ARCHIVE_CLASSES
+
+    def ensure_reachable(self) -> None:
+        if ":" in self.base:
+            return
+        # A local destination lives on a drive that may be unplugged.
+        parent = Path(self.base).parent
+        if not parent.is_dir():
+            raise BackupError(f"{parent} is not there (drive not mounted?)")
+
+
+class Restic:
+    def __init__(self, config: Config, dest: Destination) -> None:
+        self.config = config
+        self.dest = dest
+        self._secrets: dict[str, str] | None = None
+
+    def secrets(self) -> dict[str, str]:
+        """Runs each env command once, in order, skipping variables already set."""
+        if self._secrets is None:
+            self._secrets = {}
+            for var, command in self.config.env_commands.items():
+                if var in os.environ:
+                    continue
+                result = subprocess.run(
+                    command,
+                    shell=True,
+                    stdout=subprocess.PIPE,
+                    text=True,
+                    env={**os.environ, **self._secrets},
+                )
+                value = result.stdout.rstrip("\n")
+                if result.returncode or not value:
+                    hint = (
+                        " (new Bitwarden item? run: bw sync)"
+                        if command.startswith("bw ")
+                        else ""
+                    )
+                    raise BackupError(f"{var}: `{command}` failed{hint}")
+                self._secrets[var] = value
+        return self._secrets
+
+    def __call__(
+        self,
+        s: BackupSet,
+        *args: str,
+        options: Sequence[str] = (),
+        env: dict[str, str] | None = None,
+        ok_codes: Sequence[int] = (0,),
+    ) -> int:
+        opts = list(options)
+        if self.dest.is_s3(s):
+            # Storage class applies to data packs only; restic keeps metadata in Standard.
+            opts += ["-o", f"s3.storage-class={self.dest.storage_class}"]
+        full_env = {
+            **os.environ,
+            **self.secrets(),
+            "RESTIC_REPOSITORY": self.dest.repo(s),
+            **(env or {}),
+        }
+        code = subprocess.run(["restic", *opts, *args], env=full_env).returncode
+        if code not in ok_codes:
+            raise subprocess.CalledProcessError(code, ["restic", *args])
+        return code
+
+
+def header(text: str) -> None:
+    print(f"==> {text}", flush=True)
+
+
+def select(config: Config, names: Sequence[str]) -> Iterator[BackupSet]:
+    for name in names:
+        if name not in config.sets:
+            raise BackupError(f"unknown set '{name}' (have: {', '.join(config.sets)})")
+    return (config.sets[n] for n in (names or config.sets))
+
+
+def backup_set(restic: Restic, config: Config, s: BackupSet) -> None:
+    missing = [p for p in s.paths if not Path(p).exists()]
+    if missing:
+        raise BackupError(
+            f"{s.name}: missing {', '.join(missing)} (drive not mounted?)"
+        )
+
+    header(f"backup {s.name}")
+    excludes = [arg for e in [*config.exclude, *s.exclude] for arg in ("--exclude", e)]
+    code = restic(
+        s,
+        "backup",
+        "--tag",
+        s.name,
+        "--exclude-caches",
+        "--exclude-if-present",
+        ".nobackup",
+        *excludes,
+        *s.paths,
+        ok_codes=(0, RESTIC_INCOMPLETE),
+    )
+    if code == RESTIC_INCOMPLETE:
+        print(
+            f"backup: {s.name}: some files could not be read, see above",
+            file=sys.stderr,
+        )
+
+    header(f"retention {s.name}")
+    keep = [arg for k, v in config.retention.items() for arg in (f"--{k}", str(v))]
+    prune = ["--prune"]
+    if restic.dest.is_cold(s):
+        # Never repack in Glacier: that would thaw partly-used data packs.
+        # Fully-unused packs are still deleted.
+        prune += ["--max-unused", "unlimited"]
+    restic(s, "forget", "--group-by", "host", *keep, *prune)
+
+    header(f"check {s.name}")
+    restic(s, "check")
+
+
+def cmd_init(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    for s in select(config, args.sets):
+        header(f"init {s.name} ({restic.dest.repo(s)})")
+        restic(s, "init")
+
+
+def cmd_run(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    failed = []
+    for s in select(config, args.sets):
+        try:
+            backup_set(restic, config, s)
+        except (BackupError, subprocess.CalledProcessError) as e:
+            print(f"backup: {s.name} failed: {e}", file=sys.stderr)
+            failed.append(s.name)
+    if failed:
+        raise BackupError(f"failed: {' '.join(failed)}")
+    header("all sets backed up")
+
+
+def cmd_snapshots(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    for s in select(config, args.sets):
+        header(s.name)
+        restic(s, "snapshots", "--compact")
+
+
+def cmd_restore(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    [s] = select(config, [args.set])
+    restore = ["restore", args.snapshot, "--target", args.target, *args.restic_args]
+    if not restic.dest.is_cold(s):
+        restic(s, *restore)
+        return
+    print(
+        "Restoring from Glacier: restic requests a thaw of every needed data pack\n"
+        "and waits for it (Standard tier: up to 12h, Bulk: up to 48h). Retrieval is\n"
+        "billed per GB. Narrow it with --include to restore less.",
+        file=sys.stderr,
+    )
+    restic(
+        s,
+        *restore,
+        options=[
+            "-o",
+            "s3.enable-restore=true",
+            "-o",
+            f"s3.restore-tier={config.restore_tier}",
+            "-o",
+            "s3.restore-days=7",
+            "-o",
+            "s3.restore-timeout=72h",
+        ],
+        env={"RESTIC_FEATURES": "s3-restore"},
+    )
+
+
+def cmd_passthrough(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    restic(config.sets[args.command], *args.restic_args)
+
+
+def parser(config: Config | None) -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="backup",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="With no sets given, every set in the config is used.",
+    )
+    p.add_argument(
+        "-d",
+        "--dest",
+        metavar="NAME",
+        help="back up to [destinations].NAME instead of repo_base, e.g. usb",
+    )
+    sub = p.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    for name, func, help_ in [
+        ("init", cmd_init, "create the repositories"),
+        ("run", cmd_run, "snapshot, apply retention, check"),
+        ("snapshots", cmd_snapshots, "list snapshots"),
+    ]:
+        c = sub.add_parser(name, help=help_)
+        c.add_argument("sets", nargs="*", metavar="SET")
+        c.set_defaults(func=func)
+
+    c = sub.add_parser(
+        "restore", help="restore a snapshot, e.g. latest:/Users/me/notes"
+    )
+    c.add_argument("set")
+    c.add_argument("snapshot")
+    c.add_argument("target")
+    c.add_argument("restic_args", nargs=argparse.REMAINDER, help="e.g. --include PATH")
+    c.set_defaults(func=cmd_restore)
+
+    for name in config.sets if config else []:
+        c = sub.add_parser(name, help=f"any restic command on the {name} set")
+        c.add_argument("restic_args", nargs=argparse.REMAINDER)
+        c.set_defaults(func=cmd_passthrough)
+    return p
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    path = config_path()
+    try:
+        config = Config.load(path)
+        config_error = None
+    except BackupError as e:
+        config, config_error = None, e
+
+    args = parser(config).parse_args(argv)
+    try:
+        if config is None:
+            raise config_error
+        if not shutil.which("restic"):
+            raise BackupError("restic is not installed (brew install restic)")
+        dest = Destination.choose(config, args.dest)
+        dest.ensure_reachable()
+        args.func(Restic(config, dest), config, args)
+    except BackupError as e:
+        print(f"backup: {e}", file=sys.stderr)
+        return 1
+    except subprocess.CalledProcessError as e:
+        return e.returncode
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
