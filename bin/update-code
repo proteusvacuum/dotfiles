@@ -1,4 +1,4 @@
 #!/bin/sh
 
-git-pull-latest-master
+git-pull-latest
 delete-pyc

@@ -1,0 +1,9 @@
+#!/bin/sh
+
+git fetch --prune
+# origin/HEAD is only set at clone time; refresh it so a renamed default branch is followed.
+git remote set-head origin --auto >/dev/null
+branch=$(git symbolic-ref --short refs/remotes/origin/HEAD)
+branch=${branch#origin/}
+git checkout "$branch"; git pull origin "$branch"
+git submodule update --init --recursive
