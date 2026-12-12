@@ -195,6 +195,25 @@ install_systemd () {
   fi
 }
 
+install_launchd () {
+  if [ "$(uname -s)" == "Darwin" ]
+  then
+    info 'installing launchd user agents'
+    mkdir -p "$HOME/Library/LaunchAgents"
+    local overwrite_all=false backup_all=false skip_all=false
+    for src in $(find -H "$DOTFILES_ROOT/launchd" -name '*.plist')
+    do
+      label="$(basename "${src%.*}")"
+      dst="$HOME/Library/LaunchAgents/$label.plist"
+      link_file "$src" "$dst"
+      # Re-bootstrapping a loaded agent fails, and booting it out first would kill a running Emacs.
+      launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 \
+        || launchctl bootstrap "gui/$(id -u)" "$dst"
+    done
+    success 'launchd user agents installed'
+  fi
+}
+
 create_config_dir
 setup_gitconfig
 install_dotfiles
@@ -203,6 +222,7 @@ install_claude
 install_spacemacs
 install_tpm
 install_systemd
+install_launchd
 
 # If we're on a Mac, let's install and setup homebrew.
 if [ "$(uname -s)" == "Darwin" ]

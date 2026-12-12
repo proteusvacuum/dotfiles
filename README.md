@@ -23,7 +23,7 @@ brew bundle dump --force --file=~/.dotfiles/Brewfile
 Not automated:
 
 - Sign in to iCloud, Bitwarden, Tailscale, Slack, etc.
-- Copy `~/.ssh` and `~/Library/LaunchAgents/com.emacs.daemon.plist` from the old machine.
+- Copy `~/.ssh` from the old machine.
 - Set Firefox Developer Edition as the default browser.
 - Grant Ghostty its Accessibility permission on first launch.
 - `gh auth login`, `gh extension install github/gh-stack`.
