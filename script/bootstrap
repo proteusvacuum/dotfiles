@@ -53,6 +53,38 @@ setup_gitconfig () {
   fi
 }
 
+setup_hostname () {
+  local current name
+  if [ "$(uname -s)" == "Darwin" ]
+  then
+    current="$(scutil --get ComputerName)"
+  else
+    current="$(hostname)"
+  fi
+
+  user " - What should this computer be called? [$current]"
+  read -e name
+  name=${name:-$current}
+
+  if [ "$(uname -s)" == "Darwin" ]
+  then
+    # An unset HostName makes the shell fall back to a network-assigned name like "Mac".
+    if [ "$name" == "$current" ] && [ "$(scutil --get HostName 2>/dev/null)" == "$name" ]
+    then
+      success "hostname $name"
+      return
+    fi
+    sudo scutil --set ComputerName "$name"
+    sudo scutil --set HostName "$name"
+    sudo scutil --set LocalHostName "$name"
+  elif [ "$name" != "$current" ]
+  then
+    sudo hostnamectl set-hostname "$name"
+  fi
+
+  success "hostname $name"
+}
+
 
 link_file () {
   local src=$1 dst=$2
@@ -216,6 +248,7 @@ install_launchd () {
 
 create_config_dir
 setup_gitconfig
+setup_hostname
 install_dotfiles
 install_xdg
 install_claude
