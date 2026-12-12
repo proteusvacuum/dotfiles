@@ -23,11 +23,12 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ARCHIVE_CLASSES = {"GLACIER", "DEEP_ARCHIVE"}
-COMMANDS = {"init", "run", "snapshots", "restore"}
+COMMANDS = {"init", "run", "snapshots", "restore", "restore-all"}
 # restic exits with 3 when the snapshot was saved but some files were unreadable.
 RESTIC_INCOMPLETE = 3
 
@@ -266,18 +267,27 @@ def cmd_snapshots(restic: Restic, config: Config, args: argparse.Namespace) -> N
         restic(s, "snapshots", "--compact")
 
 
-def cmd_restore(restic: Restic, config: Config, args: argparse.Namespace) -> None:
-    [s] = select(config, [args.set])
-    restore = ["restore", args.snapshot, "--target", args.target, *args.restic_args]
-    if not restic.dest.is_cold(s):
-        restic(s, *restore)
-        return
+def glacier_notice() -> None:
     print(
         "Restoring from Glacier: restic requests a thaw of every needed data pack\n"
         "and waits for it (Standard tier: up to 12h, Bulk: up to 48h). Retrieval is\n"
         "billed per GB. Narrow it with --include to restore less.",
         file=sys.stderr,
     )
+
+
+def restore_snapshot(
+    restic: Restic,
+    config: Config,
+    s: BackupSet,
+    snapshot: str,
+    target: str,
+    restic_args: Sequence[str] = (),
+) -> None:
+    restore = ["restore", snapshot, "--target", target, *restic_args]
+    if not restic.dest.is_cold(s):
+        restic(s, *restore)
+        return
     restic(
         s,
         *restore,
@@ -293,6 +303,50 @@ def cmd_restore(restic: Restic, config: Config, args: argparse.Namespace) -> Non
         ],
         env={"RESTIC_FEATURES": "s3-restore"},
     )
+
+
+def cmd_restore(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    [s] = select(config, [args.set])
+    if restic.dest.is_cold(s):
+        glacier_notice()
+    restore_snapshot(restic, config, s, args.snapshot, args.target, args.restic_args)
+
+
+def cmd_restore_all(restic: Restic, config: Config, args: argparse.Namespace) -> None:
+    sets = list(select(config, args.sets))
+    if any(restic.dest.is_cold(s) for s in sets):
+        glacier_notice()
+    # Resolve secrets before starting threads: an env command may prompt.
+    restic.secrets()
+    # In parallel so the Glacier thaws overlap instead of queueing. --quiet keeps
+    # the concurrent progress bars from garbling each other.
+    with ThreadPoolExecutor(max_workers=len(sets)) as pool:
+        futures = {}
+        for s in sets:
+            header(f"restore {s.name} -> {args.target}")
+            futures[
+                pool.submit(
+                    restore_snapshot,
+                    restic,
+                    config,
+                    s,
+                    "latest",
+                    args.target,
+                    ["--quiet"],
+                )
+            ] = s
+        failed = []
+        for future in as_completed(futures):
+            s = futures[future]
+            try:
+                future.result()
+                header(f"restored {s.name}")
+            except (BackupError, subprocess.CalledProcessError) as e:
+                print(f"backup: {s.name} failed: {e}", file=sys.stderr)
+                failed.append(s.name)
+    if failed:
+        raise BackupError(f"failed: {' '.join(failed)}")
+    header("all sets restored")
 
 
 def cmd_passthrough(restic: Restic, config: Config, args: argparse.Namespace) -> None:
@@ -331,6 +385,15 @@ def parser(config: Config | None) -> argparse.ArgumentParser:
     c.add_argument("target")
     c.add_argument("restic_args", nargs=argparse.REMAINDER, help="e.g. --include PATH")
     c.set_defaults(func=cmd_restore)
+
+    c = sub.add_parser(
+        "restore-all",
+        help="restore the latest snapshot of each set, in parallel, under TARGET "
+        "(/ puts files back in place)",
+    )
+    c.add_argument("target")
+    c.add_argument("sets", nargs="*", metavar="SET")
+    c.set_defaults(func=cmd_restore_all)
 
     for name in config.sets if config else []:
         c = sub.add_parser(name, help=f"any restic command on the {name} set")
