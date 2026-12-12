@@ -27,6 +27,10 @@ fail () {
   exit
 }
 
+create_config_dir () {
+  mkdir -p "$HOME/.config"
+}
+
 setup_gitconfig () {
   if ! [ -f git/gitconfig.symlink ]
   then
@@ -191,6 +195,7 @@ install_systemd () {
   fi
 }
 
+create_config_dir
 setup_gitconfig
 install_dotfiles
 install_xdg
