@@ -191,6 +191,7 @@ install_claude () {
   mkdir -p "$HOME/.claude"
   local overwrite_all=false backup_all=false skip_all=false
   link_file "$DOTFILES_ROOT/claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md"
+  link_file "$DOTFILES_ROOT/claude/settings.json" "$HOME/.claude/settings.json"
 }
 
 install_tpm () {
